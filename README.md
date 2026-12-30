@@ -2,7 +2,7 @@
 
 **English** | [Polski](README_PL.md)
 
-**Current version: 1.6.1** (recorded in `VERSION`).
+**Current version: 1.6.2** (recorded in `VERSION`).
 
 The console connects to multiple routers through the native RouterOS API. It keeps a separate API connection to each router, runs commands concurrently, and displays replies as records labeled with the device name.
 
@@ -150,9 +150,9 @@ python3 mikrotik-config-builder.py --network 10.0.138.0/24
 
 By default, the builder uses unencrypted API on port 8728 and saves the result to `devices.json`. If the file exists, it asks before overwriting it. You can choose another subnet, port, username, or output file, for example `--network 10.0.137.0/24 --output new-network.json`. For API-SSL, use `--ssl --port 8729`; certificates are verified by default. `--insecure` disables verification.
 
-With `--ipv6` and no `--network`, the builder sends MNDP requests on UDP/5678 using IPv4 broadcasts (limited and directed broadcasts on each local interface) and IPv6 multicast. It waits 35 seconds to cover the default 30-second RouterOS announcement interval. It extracts IPv6 addresses from announcements and uses IPv4 addresses as temporary connections to read `/ip/neighbor/print`. It then tries the IPv6 addresses of neighbors visible to those routers, including devices whose announcements were not received directly by the computer. Temporary IPv4 addresses are excluded from `devices.json`; this mode saves IPv6 addresses.
+With `--ipv6` and no `--network`, the builder sends MNDP requests on UDP/5678 using IPv4 broadcasts (limited and directed broadcasts on each local interface) and IPv6 multicast. It waits 35 seconds to cover the default 30-second RouterOS announcement interval. It extracts IPv6 addresses from announcements and uses IPv4 addresses as temporary connections to read `/ip/neighbor/print`. If macOS or Windows receives no MNDP candidates, it checks the bounded local IPv4 subnets for API endpoints, then reads each router's own enabled IPv6 addresses and `/ip/neighbor/print`. It then tries the discovered IPv6 addresses. Temporary IPv4 addresses are excluded from `devices.json`; this mode saves IPv6 addresses.
 
-Discovery uses MNDP and RouterOS neighbor tables. It does not use the general macOS neighbor table, which can include unrelated devices and system interfaces. No subnet is required in automatic IPv6 mode. After discovery, the builder attempts API login. IPv4 failures are summarized by count without listing each address. IPv6 failures are reported individually.
+Discovery uses MNDP and RouterOS neighbor tables, with a bounded local IPv4 API fallback when MNDP produces no candidates. It does not use the general macOS neighbor table, which can include unrelated devices and system interfaces. No subnet is required in automatic IPv6 mode. The fallback respects `--max-hosts` and attempts API login on local subnet addresses; the shared password is still required. IPv4 failures are summarized by count without listing each address. IPv6 failures are reported individually.
 
 Link-local addresses (`fe80::`) work only on the link where they were discovered. The builder includes the computer's interface identifier in `host`, for example `fe80::2ec8:1bff:fe05:2a4e%en0`; the console uses it for IPv6 connections. Discovery covers the computer's local links and does not cross routers into other VLANs or subnets. Neighbor-table addresses are accepted only from MikroTik neighbor records returned by the routers.
 
@@ -291,7 +291,7 @@ Reply types include `!re` (record), `!done` (completion), `!trap` (command error
 1. With an explicit `--network`, the builder enumerates usable hosts in that CIDR. It checks the host count against `--max-hosts` before enumeration. A scoped `/128`, such as `fe80::4aa9:8aff:feb7:5699%12/128`, checks one IPv6 endpoint without MNDP.
 2. Automatic `--ipv6` first listens for MNDP and sends refresh requests on UDP/5678. IPv6 discovery joins `ff02::1` on local interfaces, waits 35 seconds, and repeats refresh requests. IPv4 discovery sends limited and directed broadcasts on each enumerated IPv4 interface.
 3. MNDP packets are parsed as a four-byte header followed by big-endian type/length/value fields. The parser requires a MAC-address field and extracts IPv4/IPv6 address fields. It is not a general ARP/NDP cache scan.
-4. If Windows receives no MNDP candidate addresses, the builder uses local IPv4 prefixes obtained through PowerShell as API bootstrap candidates. Oversized prefixes are skipped. This fallback is not triggered merely because some MNDP candidates later fail API checks.
+4. If macOS or Windows receives no MNDP candidate addresses, the builder uses local IPv4 prefixes as API bootstrap candidates. macOS reads them from `ifconfig`; Windows reads them through PowerShell. Oversized prefixes are skipped. This fallback is not triggered merely because some MNDP candidates later fail API checks.
 5. Each candidate is verified by TCP connection, API login, and `/system/identity/print`. In automatic mode, `/ip/neighbor/print` can add IPv6 candidates. For IPv4 bootstrap connections with a known local interface, `/ipv6/address/print` also supplies the router's own enabled, valid IPv6 addresses. These candidates undergo their own API checks before they can be saved.
 
 Link-local IPv6 candidates retain the computer's local interface scope: a name such as `%en7` on macOS or a numeric index such as `%12` on Windows. A RouterOS interface name cannot substitute for the computer's scope. Scoped addresses in `devices.json` are specific to that computer; moving the file may require updating scopes.

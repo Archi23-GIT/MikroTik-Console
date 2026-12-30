@@ -404,6 +404,56 @@ def windows_ipv4_bootstrap_hosts(max_hosts: int) -> dict[str, str]:
     return hosts
 
 
+def _macos_ipv4_networks() -> list[tuple[str, str, ipaddress.IPv4Network]]:
+    """Return each usable macOS IPv4 interface with its exact network mask."""
+    try:
+        result = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True,
+                                text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+
+    networks: list[tuple[str, str, ipaddress.IPv4Network]] = []
+    current_interface = ""
+    for line in result.stdout.splitlines():
+        if line and not line[0].isspace() and ":" in line:
+            current_interface = line.split(":", 1)[0]
+            continue
+        fields = line.split()
+        if not current_interface or len(fields) < 2 or fields[0] != "inet":
+            continue
+        try:
+            address = ipaddress.IPv4Address(fields[1])
+            mask_index = fields.index("netmask")
+            raw_mask = fields[mask_index + 1]
+            mask = ipaddress.IPv4Address(int(raw_mask, 16) if raw_mask.startswith("0x") else raw_mask)
+            network = ipaddress.IPv4Network((str(address), str(mask)), strict=False)
+        except (ValueError, IndexError):
+            continue
+        if address.is_unspecified or address.is_loopback or address.is_link_local or network.prefixlen >= 31:
+            continue
+        networks.append((current_interface, str(address), network))
+    return networks
+
+
+def macos_ipv4_bootstrap_hosts(max_hosts: int) -> dict[str, str]:
+    """Use bounded local IPv4 subnets to bootstrap IPv6 discovery on macOS."""
+    hosts: dict[str, str] = {}
+    interfaces = _macos_ipv4_networks()
+    local_addresses = {address for _, address, _ in interfaces}
+    for interface, _address, network in interfaces:
+        host_count = network.num_addresses - 2
+        if host_count > max_hosts - len(hosts):
+            print(tr(f"Pominięto podsieć {network}: przekracza limit --max-hosts dla wykrywania przez IPv4.",
+                     f"Skipped subnet {network}: it exceeds the --max-hosts limit for IPv4 discovery."), file=sys.stderr)
+            continue
+        for host in network.hosts():
+            if str(host) not in local_addresses:
+                hosts.setdefault(str(host), interface)
+    return hosts
+
+
 async def discover_one(address: str, args: argparse.Namespace, password: str,
                        semaphore: asyncio.Semaphore, tls_context: ssl.SSLContext | None,
                        read_neighbors: bool = False, known_identity: str = "",
@@ -490,18 +540,30 @@ async def run(args: argparse.Namespace) -> int:
     if automatic_ipv6:
         print(tr("Wykrywanie MNDP: oczekiwanie na ogłoszenia IPv6 (35 sekund), następnie sprawdzanie interfejsów IPv4...", "MNDP discovery: waiting for IPv6 announcements (35 seconds), then checking IPv4 interfaces..."), flush=True)
         hosts = discover_ipv6_neighbors()
+        fallback_used = False
         if not hosts and sys.platform == "win32":
             print(tr("Brak odpowiedzi MNDP. Sprawdzam API w lokalnych podsieciach IPv4, aby odczytać adresy IPv6 routerów...",
                      "No MNDP replies. Checking API on local IPv4 subnets to read router IPv6 addresses..."), flush=True)
             hosts = windows_ipv4_bootstrap_hosts(args.max_hosts)
+            fallback_used = bool(hosts)
+        elif not hosts and sys.platform == "darwin":
+            print(tr("Brak odpowiedzi MNDP. Sprawdzam API w lokalnych podsieciach IPv4, aby odczytać adresy IPv6 routerów...",
+                     "No MNDP replies. Checking API on local IPv4 subnets to read router IPv6 addresses..."), flush=True)
+            hosts = macos_ipv4_bootstrap_hosts(args.max_hosts)
+            fallback_used = bool(hosts)
         if not hosts:
-            print(tr("Nie wykryto adresów IPv6 w ogłoszeniach MNDP. Sprawdź, czy MNDP jest włączone na routerach i czy komputer jest w tym samym segmencie sieci.", "No IPv6 addresses found in MNDP announcements. Check that MNDP is enabled on the routers and that the computer is on the same network segment."), file=sys.stderr)
+            print(tr("Nie wykryto adresów MNDP ani lokalnych podsieci IPv4 do sprawdzenia. Sprawdź aktywne interfejsy sieciowe.", "No MNDP addresses or local IPv4 subnets to scan were found. Check the active network interfaces."), file=sys.stderr)
             return 1
         if len(hosts) > args.max_hosts:
             raise ValueError(tr(f"Wykryto {len(hosts)} adresów IPv6; limit to {args.max_hosts}. Zwiększ --max-hosts albo podaj prefiks przez --network.", f"Discovered {len(hosts)} IPv6 addresses; the limit is {args.max_hosts}. Increase --max-hosts or specify a prefix using --network."))
         ipv6_count = sum(":" in host for host in hosts)
         ipv4_bootstrap_count = len(hosts) - ipv6_count
-        scan_description = tr(f"{ipv6_count} adresów IPv6 oraz {ipv4_bootstrap_count} adresów IPv4 do odczytu tabel sąsiadów MNDP", f"{ipv6_count} IPv6 addresses and {ipv4_bootstrap_count} IPv4 addresses for reading MNDP neighbor tables")
+        if fallback_used:
+            scan_description = tr(f"{ipv4_bootstrap_count} adresów IPv4 w lokalnych podsieciach jako punkty startowe do odczytu IPv6",
+                                  f"{ipv4_bootstrap_count} local IPv4 addresses as bootstrap points for reading IPv6")
+        else:
+            scan_description = tr(f"{ipv6_count} adresów IPv6 oraz {ipv4_bootstrap_count} adresów IPv4 z ogłoszeń MNDP",
+                                  f"{ipv6_count} IPv6 addresses and {ipv4_bootstrap_count} IPv4 addresses from MNDP announcements")
     else:
         network_text = args.network or "10.0.138.0/24"
         try:

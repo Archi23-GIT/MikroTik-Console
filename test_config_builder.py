@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import importlib.util
 import io
+import ipaddress
 import json
 import tempfile
 import unittest
@@ -35,10 +36,13 @@ class BuilderTests(unittest.TestCase):
         with patch.object(builder.asyncio, "open_connection", AsyncMock(return_value=(object(), writer))), \
                 patch.object(builder, "write_sentence", AsyncMock()) as write, \
                 patch.object(builder, "read_command_reply", AsyncMock(side_effect=replies)):
-            result = asyncio.run(builder.discover_one(
-                "192.168.99.1", args, "test", asyncio.Semaphore(1), None,
-                read_neighbors=True, local_interface="12",
-            ))
+            async def discover():
+                return await builder.discover_one(
+                    "192.168.99.1", args, "test", asyncio.Semaphore(1), None,
+                    read_neighbors=True, local_interface="12",
+                )
+
+            result = asyncio.run(discover())
         self.assertEqual(result[3], {"fe80::1%12": "Glowny"})
         self.assertEqual(write.call_args.args[1], ["/ipv6/address/print"])
 
@@ -72,6 +76,39 @@ class BuilderTests(unittest.TestCase):
                 self.assertEqual(asyncio.run(builder.run(args)), 0)
             self.assertEqual(json.loads(args.output.read_text())["devices"],
                              [{"name": "Glowny", "host": "fe80::1%12"}])
+
+    def test_macos_ipv4_bootstrap_respects_prefix_scope_and_limit(self):
+        with patch.object(builder, "_macos_ipv4_networks", return_value=[
+                ("en0", "192.168.99.66", ipaddress.IPv4Network("192.168.99.0/24"))]):
+            hosts = builder.macos_ipv4_bootstrap_hosts(4096)
+            self.assertEqual(len(hosts), 253)
+            self.assertEqual(hosts["192.168.99.1"], "en0")
+            self.assertNotIn("192.168.99.66", hosts)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(builder.macos_ipv4_bootstrap_hosts(20), {})
+
+    def test_macos_no_mndp_uses_ipv4_then_saves_only_verified_ipv6(self):
+        async def discover(address, *args, **kwargs):
+            if address == "192.168.99.1":
+                self.assertEqual(kwargs["local_interface"], "en0")
+                return address, "Glowny", "", {"fe80::1%en0": "Glowny"}
+            if address == "fe80::1%en0":
+                return address, "Glowny", "", {}
+            return address, "", "timeout", {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = argparse.Namespace(ipv6=True, network=None, output=Path(directory)/"devices.json",
+                                      force=True, username="admin", ssl=False, insecure=False,
+                                      workers=4, max_hosts=20, port=8728, timeout=1)
+            with patch.object(builder.sys, "platform", "darwin"), \
+                    patch.object(builder, "discover_ipv6_neighbors", return_value={}), \
+                    patch.object(builder, "macos_ipv4_bootstrap_hosts", return_value={"192.168.99.1": "en0"}), \
+                    patch.object(builder, "discover_one", discover), \
+                    patch.object(builder.getpass, "getpass", return_value="test"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(asyncio.run(builder.run(args)), 0)
+            self.assertEqual(json.loads(args.output.read_text())["devices"],
+                             [{"name": "Glowny", "host": "fe80::1%en0"}])
 
     def test_windows_broadcast_interfaces_and_numeric_scope(self):
         result = SimpleNamespace(returncode=0, stdout=json.dumps([

@@ -2,7 +2,7 @@
 
 [English](README.md) | **Polski**
 
-**Aktualna wersja: 1.6.1** (wartość z pliku `VERSION`).
+**Aktualna wersja: 1.6.2** (wartość z pliku `VERSION`).
 
 Program łączy się równolegle z wieloma routerami przez natywne RouterOS API. Utrzymuje osobne połączenie API do każdego routera, wykonuje polecenia równolegle i pokazuje odpowiedzi jako rekordy oznaczone nazwą urządzenia.
 
@@ -64,9 +64,9 @@ py -3 .\mikrotik-console.py --lang pl
 
 WSL nie jest równoważny natywnemu Windows przy wykrywaniu MNDP w lokalnym segmencie; jego konfigurację sieci trzeba sprawdzić osobno.
 
-### Wykrywanie IPv6 na Windows
+### Wykrywanie IPv6 na macOS i Windows
 
-Od 1.6.0, jeśli MNDP nie zwróci żadnych adresów na Windows, generator sprawdza API w lokalnych podsieciach IPv4, z uwzględnieniem `--max-hosts`. Po zalogowaniu odczytuje `/ipv6/address/print` i `/ip/neighbor/print`, a następnie sprawdza połączenie API z adresami IPv6 przed zapisaniem ich do konfiguracji. Tymczasowe adresy IPv4 nie trafiają do wyniku trybu IPv6. Wymaga to uprawnień do odczytu przez API oraz osiągalnych adresów API IPv6. Duże podsieci przekraczające pozostały limit są pomijane z komunikatem. Lokalny adres IPv6 komputera nie potwierdza odbioru pakietów MNDP.
+Od wersji 1.6.2, jeśli MNDP nie zwróci żadnych adresów, generator sprawdza API w lokalnych podsieciach IPv4, z uwzględnieniem `--max-hosts`. Na macOS podsieci pobiera z aktywnych interfejsów przez `ifconfig`, a na Windows przez PowerShell. Po zalogowaniu odczytuje `/ipv6/address/print` i `/ip/neighbor/print`, a następnie sprawdza połączenie API z adresami IPv6 przed zapisaniem ich do konfiguracji. Tymczasowe adresy IPv4 nie trafiają do wyniku trybu IPv6. Wymaga to poprawnego hasła API, uprawnienia do odczytu adresów IPv6 i sąsiadów oraz osiągalnego API IPv6. Duże podsieci przekraczające pozostały limit są pomijane z komunikatem. Lokalny adres IPv6 komputera nie potwierdza odbioru pakietów MNDP.
 
 Od 1.5.5 automatyczne wykrywanie odczytuje interfejsy IPv4 broadcast przez PowerShell i używa liczbowych identyfikatorów zakresu IPv6 na Windows (np. `fe80::1%12`). Sprawdzono to na symulowanych danych interfejsów, a nie w sieci Windows. Jeśli wykrywanie nie zwraca adresów, sprawdź IPv6 na aktywnej karcie, połączenie z lokalnym segmentem, MNDP na routerach oraz zgodę Zapory Windows na odbiór przez Python ruchu UDP/5678 w zaufanej sieci lokalnej. Jeśli WinBox korzysta z portu wykrywania, zamknij go i ponów próbę. MNDP można ominąć, podając `--ipv6 --network` z małym, osiągalnym prefiksem. Brak odpowiedzi MNDP nie oznacza, że API routera jest niedostępne.
 
@@ -285,7 +285,7 @@ Typy odpowiedzi obejmują `!re` (rekord), `!done` (zakończenie), `!trap` (błą
 1. Przy jawnym `--network` generator wylicza adresy hostów z prefiksu CIDR. Przed wyliczeniem sprawdza liczbę adresów względem `--max-hosts`. Prefiks `/128` z zakresem, np. `fe80::4aa9:8aff:feb7:5699%12/128`, sprawdza jeden adres IPv6 bez MNDP.
 2. Automatyczne `--ipv6` zbiera ogłoszenia MNDP i wysyła żądania odświeżenia przez UDP/5678. Etap IPv6 dołącza do `ff02::1` na lokalnych interfejsach, czeka 35 sekund i ponawia żądania. Etap IPv4 wysyła broadcast ogólny i skierowany na każdym wykrytym interfejsie IPv4.
 3. Parser MNDP odczytuje czterobajtowy nagłówek i pola typu/długości/wartości w kolejności big-endian. Wymaga pola adresu MAC i odczytuje pola adresów IPv4/IPv6. Nie skanuje ogólnej pamięci sąsiadów ARP/NDP systemu.
-4. Gdy Windows nie otrzyma żadnych adresów przez MNDP, generator odczytuje lokalne prefiksy IPv4 przez PowerShell i używa ich do wstępnych połączeń API. Zbyt duże prefiksy są pomijane. Ta ścieżka nie uruchamia się tylko dlatego, że część adresów znalezionych przez MNDP później nie odpowiada przez API.
+4. Gdy macOS lub Windows nie otrzyma żadnych adresów przez MNDP, generator odczytuje lokalne prefiksy IPv4 (`ifconfig` na macOS, PowerShell na Windows) i używa ich do wstępnych połączeń API. Zbyt duże prefiksy są pomijane. Ta ścieżka nie uruchamia się tylko dlatego, że część adresów znalezionych przez MNDP później nie odpowiada przez API.
 5. Każdy adres przechodzi połączenie TCP, logowanie API i odczyt `/system/identity/print`. W trybie automatycznym `/ip/neighbor/print` może dostarczyć kolejnych adresów IPv6. Dla wstępnych połączeń IPv4 ze znanym interfejsem lokalnym `/ipv6/address/print` dostarcza także własnych, włączonych i poprawnych adresów IPv6 routera. Przed zapisem te adresy są osobno sprawdzane przez API.
 
 Adresy link-local IPv6 zachowują zakres interfejsu komputera: np. `%en7` na macOS lub `%12` na Windows. Nazwa interfejsu RouterOS nie zastępuje zakresu komputera. Takie adresy w `devices.json` są właściwe dla konkretnego komputera; przeniesienie pliku może wymagać zmiany zakresów.

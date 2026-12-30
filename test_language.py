@@ -108,12 +108,13 @@ class LanguageTests(unittest.TestCase):
         with patch.object(language, "LANGUAGE", "pl"), \
                 patch.object(sys, "argv", ["mikrotik-config-builder.py", "--ipv6", "--lang", "en"]), \
                 patch.object(script, "discover_ipv6_neighbors", return_value={}), \
-                patch.object(script, "windows_ipv4_bootstrap_hosts", return_value={}):
+                patch.object(script, "windows_ipv4_bootstrap_hosts", return_value={}), \
+                patch.object(script, "macos_ipv4_bootstrap_hosts", return_value={}):
             output = io.StringIO()
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                 self.assertEqual(script.main(), 1)
             self.assertIn("Preparing device scan", output.getvalue())
-            self.assertIn("No IPv6 addresses found", output.getvalue())
+            self.assertIn("No MNDP addresses or local IPv4 subnets", output.getvalue())
             self.assertNotIn("unrecognized arguments", output.getvalue())
 
     def test_console_runtime_override(self):
